@@ -60,7 +60,7 @@ variable_names = { ...
     'Residue_NO2_kt', ...
     'Burning_Residue_NO2_kt'};
 
-file_tags = { ...
+file_names = { ...
     'ResidueTotal', ...
     'BurningResidueTotal', ...
     'BurningResidueCH4', ...
@@ -127,14 +127,12 @@ for k = 1:numel(variable_names)
     end
 
     clear NSS
+    NSS = getDrawdownNSS;
     NSS.caxis = [.99];
     NSS.title = sprintf('%s %d',map_titles{k},YYYY);
     NSS.units = units{k};
-    NSS.filename = 'on';
-    nsg(map,NSS);
-
-    globalarray2geotiff(map, ...
-        fullfile(out_dir,sprintf('%s_%d.tif',file_tags{k},YYYY)),'');
+    NSS.cmap = 'orangecolorbar';
+    DataToDrawdownFigures(map, NSS, file_names{k}, out_dir);
 end
 
 end

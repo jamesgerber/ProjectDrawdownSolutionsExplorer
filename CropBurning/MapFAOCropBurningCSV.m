@@ -10,12 +10,9 @@ function MapFAOCropBurningCSV(csvfile,out_dir)
 % directory is used.  If out_dir is omitted, maps are written to
 % CropBurningMaps_<year>.
 %
-% This follows the same loop structure as MapCropburning.m and
-% MapCropBurningMethane.m: loop over ISOlist from inputdatafiles/
-% countrynames.txt, use M49list only to look up the matching row in the
-% AgResidue CSV, then call getgeo41_g0(ISOlist{j}).  FAO aggregate rows
-% (World, Africa, Annex I countries, etc.) are simply not in ISOlist and
-% are skipped.
+% This uses the pd-create-maps vector path (via MakeAlexStyleFigs) rather
+% than getgeo41_g0.  The AgResidue CSV is converted to an ISO-keyed CSV;
+% Python then joins it to the GADM country polygons and draws the maps.
 
 if nargin < 1 || isempty(csvfile)
     d = dir('AgResidue_*.csv');
@@ -28,8 +25,8 @@ if nargin < 1 || isempty(csvfile)
 end
 
 DS = readgenericcsv(csvfile);
+YYYY = DS.Year(1);
 
-YYYY = local_get_year(DS);
 if nargin < 2 || isempty(out_dir)
     out_dir = sprintf('CropBurningMaps_%d',YYYY);
 end
@@ -37,20 +34,17 @@ if ~exist(out_dir,'dir')
     mkdir(out_dir);
 end
 
-% Country name/code table used by the other CropBurning codes.
 thisdir = fileparts(mfilename('fullpath'));
+
+% Country name/code table used by the other CropBurning codes.
 countrynames = readgenericcsv( ...
     fullfile(thisdir,'inputdatafiles','countrynames.txt'),1,tab,1);
 
-ISOlist = local_strings(local_get_field(countrynames,'ISO-alpha3 code'));
-M49list = local_m49(local_get_field(countrynames,'M49 code'));
-
-csv_m49 = local_m49(local_get_field(DS,'FAO_M49Code'));
-if isempty(csv_m49)
-    error('MapFAOCropBurningCSV:noM49', ...
-        'Could not find FAO_M49Code in %s',csvfile);
-end
+ISOlist = countrynames.ISO_alpha3_code;
+M49list = countrynames.M49_code;
+csv_m49 = DS.FAO_M49Code;
 n_csv = numel(csv_m49);
+n_iso = numel(ISOlist);
 
 % One map per response variable in the CSV.
 variable_names = { ...
@@ -60,7 +54,7 @@ variable_names = { ...
     'Residue_NO2_kt', ...
     'Burning_Residue_NO2_kt'};
 
-file_names = { ...
+file_tags = { ...
     'ResidueTotal', ...
     'BurningResidueTotal', ...
     'BurningResidueCH4', ...
@@ -74,160 +68,82 @@ map_titles = { ...
     'Crop residue N2O emissions (FAO)', ...
     'Crop residue burning N2O emissions (FAO)'};
 
-units = { ...
-    'kt CO2-eq', ...
-    'kt CO2-eq', ...
-    'kt CH4', ...
-    'kt N2O', ...
-    'kt N2O'};
+% Build one value per ISO/country.
+iso_values = nan(n_iso,numel(variable_names));
+have_variable = false(1,numel(variable_names));
 
 for k = 1:numel(variable_names)
-    vals = local_numeric(local_get_field(DS,variable_names{k}));
-    if isempty(vals) || numel(vals) < n_csv
+    if ~isfield(DS,variable_names{k})
         warning('MapFAOCropBurningCSV:missingField', ...
-            'Skipping %s: field not found or wrong length', ...
-            variable_names{k});
+            'Skipping %s: field not found',variable_names{k});
         continue;
     end
+    vals = DS.(variable_names{k});
+    if numel(vals) < n_csv
+        warning('MapFAOCropBurningCSV:wrongLength', ...
+            'Skipping %s: wrong length',variable_names{k});
+        continue;
+    end
+    have_variable(k) = true;
 
-    map = datablank;
-
-    for j = 1:numel(ISOlist)
-        ISO = ISOlist{j};
-        if isempty(ISO) || any(strcmpi(ISO,{'','-','NA'}))
-            continue;
-        end
-
+    for j = 1:n_iso
         M49 = M49list(j);
-        if ~isfinite(M49)
-            continue;
-        end
-
         krow = find(csv_m49 == M49,1);
-        if isempty(krow) || ~isfinite(vals(krow))
-            continue;
-        end
-
-        try
-            [g0,ii] = getgeo41_g0(ISO);
-            % The CSV values are national totals, so every grid cell
-            % inside a country gets that country's total (same convention
-            % as MapCropburning.m).
-            map(ii) = vals(krow);
-        catch
-            disp(['some measure of unhappiness for ' ISO])
+        if ~isempty(krow) && isfinite(vals(krow))
+            iso_values(j,k) = vals(krow);
         end
     end
+end
 
-    if ~any(isfinite(map(:)))
+if ~any(have_variable)
+    error('MapFAOCropBurningCSV:noFields', ...
+        'None of the expected response fields were found in %s',csvfile);
+end
+
+% Python maps by ISO, so write a simple ISO-keyed CSV for it.
+T = table(ISOlist(:),'VariableNames',{'ISO'});
+for k = find(have_variable)
+    T.(variable_names{k}) = iso_values(:,k);
+end
+iso_csvfile = fullfile(out_dir,sprintf('AgResidue_%d_ISO.csv',YYYY));
+writetable(T,iso_csvfile);
+fprintf('Wrote %s\n',iso_csvfile);
+
+
+% THIS SHOULD PROBABLY BE REPLACED WITH SOMETHING MORE INTERESTING
+cmap_hex = { ...
+    '#ffffff','#ffeae2','#ffd5c5','#ffc1ab','#ffac92', ...
+    '#ff9677','#ff7e56','#ff623e','#ff4323','#ff0000'};
+
+for k = find(have_variable)
+    vals = iso_values(:,k);
+    finite = isfinite(vals);
+    if ~any(finite)
         warning('MapFAOCropBurningCSV:noData', ...
-            'Skipping %s: no valid country data reached the map', ...
-            variable_names{k});
+            'Skipping %s: no valid country data',variable_names{k});
         continue;
     end
 
-    clear NSS
-    NSS = getDrawdownNSS;
-    NSS.caxis = [.99];
-    NSS.title = sprintf('%s %d',map_titles{k},YYYY);
-    NSS.units = units{k};
-    NSS.cmap = 'orangecolorbar';
-    DataToDrawdownFigures(map, NSS, file_names{k}, out_dir);
-end
-
-end
-
-% -------------------------------------------------------------------------
-function v = local_get_field(S,name)
-v = [];
-if ~isstruct(S)
-    return;
-end
-if isfield(S,name)
-    v = S.(name);
-    return;
-end
-
-fn = fieldnames(S);
-norm = @(s) lower(regexprep(char(s),'[^A-Za-z0-9]',''));
-name_norm = norm(name);
-for k = 1:numel(fn)
-    if strcmp(norm(fn{k}),name_norm)
-        v = S.(fn{k});
-        return;
+    vmax = max(vals(finite));
+    if ~isfinite(vmax) || vmax <= 0
+        vmax = 1;
     end
-end
+
+    PS = struct;
+    PS.MAPS_DIR = out_dir;
+    PS.map_filename = sprintf('%s_%d',file_tags{k},YYYY);
+    PS.cmap_string = cmap_hex;
+    PS.data_min = 0;
+    PS.data_max = vmax;
+    PS.data_center = '0';
+    PS.cbar_title = sprintf('%s %d',map_titles{k},YYYY);
+    PS.extend_cbar = 'max';
+    PS.input_csv_filename = iso_csvfile;
+    PS.plotdatacolumn = variable_names{k};
+    PS.DPI = '600';
+
+    fprintf('Mapping %s...\n',variable_names{k});
+    MakeAlexStyleFigs(iso_csvfile,PS);
 end
 
-% -------------------------------------------------------------------------
-function YYYY = local_get_year(DS)
-yearvals = local_numeric(local_get_field(DS,'Year'));
-yearvals = yearvals(isfinite(yearvals));
-if isempty(yearvals)
-    YYYY = 2024;
-else
-    YYYY = yearvals(1);
-end
-end
-
-% -------------------------------------------------------------------------
-function c = local_strings(x)
-if isempty(x)
-    c = {};
-elseif ischar(x)
-    c = cellstr(x);
-elseif iscell(x)
-    c = cellfun(@char,x,'UniformOutput',false);
-else
-    c = cell(size(x));
-    for k = 1:numel(x)
-        c{k} = num2str(x(k));
-    end
-end
-c = c(:).';
-end
-
-% -------------------------------------------------------------------------
-function v = local_numeric(x)
-if isempty(x)
-    v = [];
-    return;
-elseif iscell(x)
-    v = nan(size(x));
-    for k = 1:numel(x)
-        if isnumeric(x{k})
-            v(k) = double(x{k});
-        elseif ischar(x{k})
-            v(k) = str2double(x{k});
-        end
-    end
-else
-    v = double(x);
-end
-v = v(:).';
-end
-
-% -------------------------------------------------------------------------
-function v = local_m49(x)
-% Return numeric M49 codes even if readgenericcsv gave us strings such as
-% '004' or quoted values.
-if isempty(x)
-    v = [];
-    return;
-elseif iscell(x)
-    v = nan(size(x));
-    for k = 1:numel(x)
-        if isnumeric(x{k})
-            v(k) = double(x{k});
-        else
-            d = regexp(char(x{k}),'\d+','match','once');
-            if ~isempty(d)
-                v(k) = str2double(d);
-            end
-        end
-    end
-else
-    v = double(x);
-end
-v = v(:).';
 end

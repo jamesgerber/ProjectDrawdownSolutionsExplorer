@@ -11,3 +11,4 @@ figures/
 MapsAndData*
 *.tif*
 .env
+settings.json

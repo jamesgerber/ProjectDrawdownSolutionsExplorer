@@ -10,5 +10,8 @@ figures/
 *figdata.mat
 MapsAndData*
 *.tif*
-.env
 settings.json
+
+.env
+.env.fish
+.octaverc
